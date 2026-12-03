@@ -32,6 +32,7 @@ def test_grid_rejects_split_joint_dimension_and_keeps_batch_coordinates():
 
 
 def test_group_metadata_must_match_and_all_leap_rate_is_366():
+    pytest.importorskip("cftime")
     import tails.xarray as tx
 
     dates = xr.date_range("2000", periods=1200, calendar="all_leap", use_cftime=True)
