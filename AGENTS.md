@@ -22,6 +22,7 @@ Source: https://github.com/rare-labs/tails
 | Return levels + CI | `fit.return_level([20, 100], ci="profile")` — `"delta"`, `"profile"`, `"bootstrap"` |
 | Non-stationary GEV | `tails.fit_gev(y, loc=covariate, scale=..., shape=...)` |
 | More than one value per year (r-largest) | `top = tails.block_top_r(daily, 5, min_separation="3D")`, then `tails.fit_gev(top.to_numpy(), r=5)`. Same GEV parameters, covariates and `ci` options as block maxima; `r=1` is block maxima |
+| Every value above a threshold, GEV parameters (point process) | `tails.fit_gev(daily, threshold=25.0, npy=365.25, decluster=3)`. Same GEV of the annual maximum, same `return_level` / `ci` options; covariates have one row per observation; the threshold may vary per observation, and a length-`n` vector is shared across a batch |
 | GPD / POT | `tails.fit_gpd(excesses)` / `tails.fit_pot(series, threshold=..., npy=365.25)`. POT takes covariates on `scale`, `shape` and `rate` (one row per observation) |
 | Season or annual maximum from POT | `pot.return_level([50], kind="block")`: the level the block maximum exceeds with probability 1/T (default `kind="interval"`: exceeded once every T years on average) |
 | Return level at new covariate values | `fit.return_level([100], covariates={"loc": rows})` or a DataFrame with the fitted covariate columns; `fit.params_at(rows)` for the parameters |
@@ -49,6 +50,8 @@ Every fit is one of two likelihoods in `tails.core._engine`:
 
 - **GEV family**: block maxima are the `r = 1` case of the r-largest
   likelihood. `fit_gev(y)` and `fit_gev(top, r=5)` are the same model.
+  `fit_gev(daily, threshold=u, npy=365.25)` is the point process of
+  exceedances with the same GEV parameters (Coles 2001 §7.5–7.9).
 - **GPD family**: `fit_gpd` fits excesses. `fit_pot` is the same GPD with an
   exceedance-rate component (Bernoulli per observation, logit link).
 

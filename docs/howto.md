@@ -488,7 +488,8 @@ r-largest is not a separate model. tails has two model families, and the
 rest are options:
 
 - **GEV family.** `fit_gev(data)` uses one value per block. `fit_gev(data, r=5)`
-  uses five. The parameters are always those of the annual maximum.
+  uses five. `fit_gev(daily, threshold=25)` uses every value above 25 (the
+  next section). The parameters are always those of the annual maximum.
 - **GPD family.** `fit_gpd` fits the excesses over a threshold. `fit_pot`
   adds how often the threshold is crossed (the exceedance rate), which turns
   excesses into levels per year. It uses every storm above the threshold,
@@ -496,6 +497,81 @@ rest are options:
 
 So covariates, `fixed_shape`, and the three kinds of interval work the same way
 in both families.
+
+## How do I use every storm and still get the annual maximum?
+
+Some years have eight big storms and some have none. r-largest takes the same
+number from every year; POT takes every storm above a threshold but reports a
+GPD for the excesses plus a rate. The point-process model does both at once:
+it uses every value above the threshold, and its parameters are still `loc`,
+`scale` and `shape` of the annual maximum. Pass the raw daily series and a
+threshold to `fit_gev`:
+
+```python
+import tails
+from tails.datasets import eccc_daily
+
+rain = eccc_daily("7025250", (1942, 2012))["precip"]
+
+# Every storm above the threshold, counted once (runs declustered 3 days apart).
+for u in (20.0, 25.0, 30.0):
+    pp = tails.fit_gev(rain.to_numpy(), threshold=u, npy=365.25, decluster=3)
+    rl = pp.return_level([100], ci="profile")
+    print(f"above {u:.0f} mm: {int(pp.n_exceed)} storms  xi={float(pp.params['shape']):+.3f} (SE {pp.se[2]:.3f})  "
+          f"100-year day = {rl.estimate[0]:.1f} mm (95% CI {rl.lower[0]:.1f}–{rl.upper[0]:.1f})")
+```
+
+```text
+above 20 mm: 669 storms  xi=+0.045 (SE 0.041)  100-year day = 94.9 mm (95% CI 81.7–118.0)
+above 25 mm: 386 storms  xi=+0.014 (SE 0.051)  100-year day = 91.6 mm (95% CI 79.7–115.0)
+above 30 mm: 242 storms  xi=+0.074 (SE 0.075)  100-year day = 97.2 mm (95% CI 81.7–134.8)
+```
+
+Same station, same years as the r-largest example. Above 25 mm, 386 storms
+give a 100-year day of 91.6 mm. The annual maxima gave 92.6 mm (79.9–127.8)
+and the top five per year 93.9 mm (80.8–118.7). The answer hardly moves, and
+the upper end of the interval comes down from 128 mm to 115 mm. Missing days
+simply count as days not observed, so years with gaps (1993 here) still
+contribute their storms; block maxima have to drop them. As with any
+threshold, check that the estimates are stable across a few choices
+(`tails.plot_threshold` helps): here 20 to 30 mm all land between 92 and 97 mm.
+
+Because the parameters are those of the annual maximum, everything that
+works on a block-maxima fit works here: `return_level` with `ci="delta"`,
+`"profile"` or `"bootstrap"`, `confint()`, `fixed_shape`, `method="gmle"`,
+batches of stations (one threshold per series), and covariates with one row
+per day:
+
+```python
+import pandas as pd
+
+day_year = pd.Series(rain.index.year, name="year", dtype=float)
+pp = tails.fit_gev(rain.to_numpy(), threshold=25.0, npy=365.25, decluster=3, loc=day_year)
+print(f"location trend: {10 * pp.coef[1]:+.2f} mm per decade (SE {10 * pp.se[1]:.2f})")
+rl = pp.return_level([100], covariates=pd.DataFrame({"year": [1950.0, 2010.0]}), ci="profile")
+for y, e, lo, hi in zip((1950, 2010), rl.estimate[:, 0], rl.lower[:, 0], rl.upper[:, 0]):
+    print(f"{y}: 100-year day {e:.1f} mm (95% CI {lo:.1f}–{hi:.1f})")
+```
+
+```text
+location trend: +0.76 mm per decade (SE 0.27)
+1950: 100-year day 87.8 mm (95% CI 76.2–109.8)
+2010: 100-year day 92.4 mm (95% CI 81.1–113.9)
+```
+
+The trend matches the r-largest fit below (+0.74 mm per decade). A threshold
+can also change with the season (one value per day): the return level does
+not depend on it, so non-stationary thresholds still give annual return
+levels. `npy` is the number of observations per block: 365.25 for daily
+values and annual maxima, about 92 for a June–August season.
+`fit.plot_diagnostics()` checks the excesses over the threshold against the
+GPD that the fitted GEV implies.
+
+How it relates to POT: the point process and `fit_pot` fit the same excesses
+with the same shape, and the GPD scale above `u` is `scale + shape * (u - loc)`.
+`fit_pot(...).return_level(T, kind="block")` gives the same annual levels.
+The point process reports them in GEV terms, so a trend on `loc` moves how
+often and how big storms are together, one coefficient.
 
 ## How do I put a trend on an r-largest or POT fit?
 

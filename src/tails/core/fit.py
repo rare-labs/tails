@@ -2,7 +2,9 @@
 
 * **GEV family** — :func:`fit_gev`. Block maxima by default; ``r=k`` uses the
   ``k`` largest values of each block (r-largest order statistics; extract
-  them with :func:`~tails.core.blocks.block_top_r`).
+  them with :func:`~tails.core.blocks.block_top_r`); ``threshold=u`` uses
+  every value above ``u`` (the point-process likelihood). All three estimate
+  the GEV of the block maximum.
 * **GPD family** — :func:`fit_gpd` fits the excesses only; :func:`fit_pot`
   adds the threshold and the exceedance rate (a Bernoulli component that can
   take covariates), which gives return levels in years.
@@ -30,12 +32,18 @@ _inv_hessian = inv_hessian  # backward-compatible private alias
 # --------------------------------------------------------------------- GEV
 @dataclass(repr=False)
 class GEVFit(ModelFit):
-    """Fitted GEV model (block maxima, or the r largest values of each block).
+    """Fitted GEV model (block maxima, the r largest values of each block, or the point process).
 
     ``r`` is the number of order statistics per block (1 for block maxima).
+    A point-process fit (``fit_gev(data, threshold=u)``) also carries
+    ``threshold``, ``npy`` (observations per block) and ``n_exceed`` (number
+    of exceedances per series); ``r`` is ``None`` for it.
     """
 
-    r: int = 1
+    r: int | None = 1
+    threshold: Any = None
+    npy: float | None = None
+    n_exceed: np.ndarray | None = None
 
 
 def _prepare_blocks(data, r):
@@ -69,6 +77,58 @@ def _gev(data, r, covs, mask, method, prior, max_iter, fixed_shape):
     return dict(out, _y=y2, _mask=m2, r=rr)
 
 
+def _as_threshold(threshold, shape, batch_shape):
+    """Broadcast ``threshold`` to ``shape``.
+
+    A scalar, one value per series (the batch shape), or one value per
+    observation all work. A vector of length ``n`` is a threshold shared by
+    every series (a seasonal threshold). When that length equals the batch
+    size, the batch shape wins: pass shape ``(1, n)`` for a shared threshold.
+    """
+    u = np.asarray(threshold, dtype=np.float64)
+    if u.shape == batch_shape and u.shape != shape:
+        u = u.reshape(u.shape + (1,))
+    try:
+        u = np.broadcast_to(u, shape)
+    except ValueError:
+        raise ValueError(
+            "threshold must be a scalar, one value per series, or one value per observation"
+        ) from None
+    if not np.all(np.isfinite(u)):
+        raise ValueError("threshold must be finite")
+    return np.array(u, dtype=np.float64, copy=True)
+
+
+def _pp(data, threshold, npy, decluster, covs, mask, method, prior, max_iter, fixed_shape):
+    """Point process of exceedances: ``(B, n, 3)`` rows of (value, threshold, 1 / npy)."""
+    if method == "lmom":
+        raise ValueError("method='lmom' is not available for the point process; use 'mle' or 'gmle'")
+    if not (np.isfinite(npy) and npy > 0):
+        raise ValueError("npy (observations per block) must be positive")
+    x = np.asarray(data, dtype=np.float64)
+    if x.ndim == 0:
+        raise ValueError("data must have at least one dimension")
+    batch_shape, n = x.shape[:-1], x.shape[-1]
+    u = _as_threshold(threshold, x.shape, batch_shape)
+    valid = np.isfinite(x)
+    if mask is not None:
+        valid &= np.broadcast_to(np.asarray(mask, bool), x.shape)
+    if decluster is not None:
+        from .blocks import decluster_runs
+
+        # Decluster the excesses (threshold 0), so a per-observation threshold works too.
+        kept = decluster_runs(np.where(valid, x - u, np.nan), 0.0, run_length=decluster)
+        x = np.where(np.isfinite(kept), kept + u, np.minimum(np.where(valid, x, 0.0), u))
+    hit = valid & (x > u)
+    y = np.stack([np.where(valid, x, 0.0), u, np.full(x.shape, 1.0 / float(npy))], axis=-1).reshape(-1, n, 3)
+    v2, h2 = valid.reshape(-1, n), hit.reshape(-1, n)
+    ex = np.where(h2, y[..., 0] - y[..., 1], np.nan)
+    out = fit_model("pp", y, v2, batch_shape, covs, method=method, prior=check_method(method, prior),
+                    max_iter=max_iter, fixed={"shape": fixed_shape}, start_values=ex, n_obs=v2.sum(-1))
+    return dict(out, _y=np.where(h2, ex, 0.0), _mask=h2, r=None, threshold=threshold, npy=float(npy),
+                n_exceed=h2.sum(-1).reshape(batch_shape))
+
+
 def fit_gev(
     data,
     *,
@@ -81,6 +141,9 @@ def fit_gev(
     max_iter: int = 200,
     fixed_shape: float | None = None,
     r: int | None = None,
+    threshold=None,
+    npy: float = 365.25,
+    decluster: int | None = None,
 ) -> GEVFit:
     """Fit GEV distributions to one or many series of block maxima at once.
 
@@ -111,6 +174,22 @@ def fit_gev(
         Use the ``r`` largest values of each block (r-largest order
         statistics, Coles 2001 §3.5). The parameters are still those of the
         GEV of the block maxima; ``r = 1`` is the block-maxima fit.
+    threshold
+        Use every value above this threshold instead of one value per block:
+        the point-process likelihood (Coles 2001 §7.5–7.9). ``data`` is then
+        the raw series ``(*batch, n)`` (e.g. daily values) and covariates
+        have one row per observation. The threshold is a scalar, one value
+        per series, or one per observation. A vector of length ``n`` is a
+        seasonal threshold shared by every series (return levels do not
+        depend on it). The parameters are still those of the GEV of the
+        block maximum, so ``return_level`` and every ``ci`` option work as
+        for block maxima.
+    npy
+        Observations per block for ``threshold`` fits (365.25 for daily
+        values and annual maxima; 92 for a June–August season).
+    decluster
+        With ``threshold``, keep only the largest value of each cluster of
+        exceedances (runs declustering with this run length) before fitting.
 
     Returns
     -------
@@ -126,7 +205,14 @@ def fit_gev(
     >>> fit.params["shape"].shape
     (1000,)
     """
-    return GEVFit(**_gev(data, r, {"loc": loc, "scale": scale, "shape": shape}, mask, method, prior, max_iter, fixed_shape))
+    covs = {"loc": loc, "scale": scale, "shape": shape}
+    if threshold is not None:
+        if r is not None:
+            raise ValueError("use either r (largest values per block) or threshold (all exceedances), not both")
+        return GEVFit(**_pp(data, threshold, npy, decluster, covs, mask, method, prior, max_iter, fixed_shape))
+    if decluster is not None:
+        raise ValueError("decluster needs a threshold")
+    return GEVFit(**_gev(data, r, covs, mask, method, prior, max_iter, fixed_shape))
 
 
 # --------------------------------------------------------------------- GPD
