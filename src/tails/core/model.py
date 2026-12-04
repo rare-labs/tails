@@ -157,6 +157,33 @@ def _gpd_start(yy, prior, fixed_shape):
     return np.stack([np.log(p[:, 0]), p[:, 1]], axis=-1), np.stack([np.log(mean), np.zeros_like(mean)], axis=-1)
 
 
+def _pp_start(y, mask, prior, fixed_shape):
+    """GEV start for the point process from a GPD start on the excesses.
+
+    With ``lam`` exceedances per block above ``u`` and GPD(``s``, ``xi``)
+    excesses, the block maximum is GEV with ``sigma = s lam^xi`` and
+    ``mu = u - s (1 - lam^xi) / xi`` (``u + s log lam`` at ``xi = 0``).
+    The fallback is the same map with ``xi = 0``, always feasible.
+    """
+    x, u, w = y[..., 0], y[..., 1], y[..., 2]
+    hit = mask & (x > u)
+    ex = np.where(hit, x - u, np.nan)
+    lam = hit.sum(-1) / np.maximum((w * mask).sum(-1), 1e-12)
+    ubar = (u * mask).sum(-1) / np.maximum(mask.sum(-1), 1)
+    g0, gfb = _gpd_start(ex, prior, fixed_shape)
+    if fixed_shape is not None and fixed_shape < 0:
+        need = -fixed_shape * np.nanmax(ex, axis=-1) * 1.25
+        g0[:, 0] = np.log(np.maximum(np.exp(g0[:, 0]), need))
+
+    def to_gev(g):
+        s, xi = np.exp(g[:, 0]), g[:, 1]
+        lx = xi * np.log(lam)
+        drop = s * np.log(lam) * np.where(np.abs(lx) > 1e-8, np.expm1(lx) / np.where(lx == 0, 1.0, lx), 1.0)
+        return np.stack([ubar + drop, np.log(s * np.exp(lx)), xi], axis=-1)
+
+    return to_gev(g0), (None if gfb is None else to_gev(gfb))
+
+
 def _repair_fixed_start(family, x0, yy, xi):
     """Move an infeasible start inside the support of a fixed shape."""
     ymin, ymax = np.nanmin(yy, axis=1), np.nanmax(yy, axis=1)
@@ -242,11 +269,14 @@ def fit_model(lik_key, y, mask, batch_shape, covs: Mapping[str, Any], *, method=
     yy = start_values
     nobs = np.isfinite(yy).sum(-1) if n_obs is None else n_obs
     if np.any(np.isfinite(yy).sum(-1) < 2):
-        raise ValueError("every series needs at least 2 finite observations" + (" above the threshold" if lik.family == "gpd" else ""))
+        raise ValueError("every series needs at least 2 finite observations" + (" above the threshold" if lik.family == "gpd" or lik_key == "pp" else ""))
 
     # stationary start: L-moments, then a feasibility check on the actual likelihood
     fixed_shape = fixed.get("shape")
-    x0, fb = (_gev_start if lik.family == "gev" else _gpd_start)(yy, prior, fixed_shape)
+    if lik_key == "pp":
+        x0, fb = _pp_start(y, mask, prior, fixed_shape)
+    else:
+        x0, fb = (_gev_start if lik.family == "gev" else _gpd_start)(yy, prior, fixed_shape)
     if lik_key == "pot":
         rate0 = _logit(np.isfinite(yy).sum(-1) / mask.sum(-1))[:, None]
         x0 = np.concatenate([x0, rate0], axis=1)
@@ -258,7 +288,7 @@ def fit_model(lik_key, y, mask, batch_shape, covs: Mapping[str, Any], *, method=
     if np.any(bad):
         if fb is not None:
             x0 = np.where(bad[:, None], fb, x0)
-        elif fixed_shape is not None and fixed_shape != 0.0:
+        elif fixed_shape is not None and fixed_shape != 0.0 and lik_key != "pp":
             rep = _repair_fixed_start(lik.family, x0[:, :2] if lik.family == "gpd" else x0, yy, fixed_shape)
             x0[:, : rep.shape[1]] = np.where(bad[:, None], rep, x0[:, : rep.shape[1]])
 

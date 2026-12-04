@@ -5,6 +5,11 @@
 so ``fit_gev(y)`` and ``fit_gev(top, r=k)`` are the same model with a
 different amount of data per block.
 
+The **point process** of exceedances (Coles, 2001, §7.5–7.9; Smith, 1989)
+belongs to the same family: it uses every observation above a threshold but
+keeps the GEV parameters of the block maximum, so its return levels are
+exactly the GEV ones.
+
 **GPD family.** One likelihood for threshold excesses. Turning on the
 exceedance-rate component adds a Bernoulli term for every observation (does
 it exceed the threshold?), which is the peaks-over-threshold model. So
@@ -39,7 +44,7 @@ import numpy as np
 from .._jax import jax, jnp
 from ._derivs import gev_derivs, gpd_derivs
 from ._special import expm1_over_x
-from .distributions import gev_logcdf, gev_logpdf, gev_ppf, gpd_logpdf, gpd_ppf
+from .distributions import _gev_L, gev_logcdf, gev_logpdf, gev_ppf, gpd_logpdf, gpd_ppf
 
 LINKS = {"identity": (lambda e: e), "log": jnp.exp, "logit": jax.nn.sigmoid}
 
@@ -76,6 +81,24 @@ def _gev_derivs(y, mask, mu, phi, xi):
     if y.ndim != 1:
         return None  # r > 1: autodiff of the block likelihood
     return _masked(mask, *gev_derivs(jnp.where(mask, y, mu), mu, phi, xi, stacked=False))
+
+
+def _pp_contrib(y, mask, mu, phi, xi):
+    """Point-process log-likelihood per observation (Coles, 2001, eq. 7.9).
+
+    ``y`` is ``(n, 3)``: the value, its threshold, and the fraction of a block
+    it represents (``1 / npy``). Every valid observation contributes the
+    integrated intensity above its threshold, ``-w [1 + xi (u - mu) / sigma]^(-1/xi)``;
+    an exceedance adds the log intensity at its value.
+    """
+    x, u, w = y[:, 0], y[:, 1], y[:, 2]
+    e = mask & (x > u)
+    sc = jnp.exp(phi)
+    ok_x, xs, _, Lx = _gev_L(jnp.where(e, x, u), mu, sc, xi)
+    lam = -phi - jnp.log1p(xs) - Lx
+    log_cdf_u = gev_logcdf(u, mu, sc, xi)  # = -[1 + xi (u - mu) / sigma]^(-1/xi)
+    lp_e = jnp.where(ok_x, lam, -jnp.inf)
+    return jnp.where(e, lp_e, 0.0) + jnp.where(mask, w * log_cdf_u, 0.0)
 
 
 def _gpd_contrib(y, mask, phi, xi):
@@ -170,11 +193,13 @@ class Likelihood:
 
 GEV = Likelihood("gev", "gev", ("loc", "scale", "shape"), ("identity", "log", "identity"),
                  _gev_contrib, _gev_derivs, _gev_level, _gev_invert, "loc")
+PP = Likelihood("pp", "gev", ("loc", "scale", "shape"), ("identity", "log", "identity"),
+                _pp_contrib, None, _gev_level, _gev_invert, "loc")
 GPD = Likelihood("gpd", "gpd", ("scale", "shape"), ("log", "identity"),
                  _gpd_contrib, _gpd_derivs, _gpd_level, _gpd_invert, "scale")
 POT = Likelihood("pot", "gpd", ("scale", "shape", "rate"), ("log", "identity", "logit"),
                  _pot_contrib, _pot_derivs, _gpd_level, _gpd_invert, "scale")
-LIKELIHOODS = {"gev": GEV, "gpd": GPD, "pot": POT}
+LIKELIHOODS = {"gev": GEV, "pp": PP, "gpd": GPD, "pot": POT}
 
 
 # ----------------------------------------------------------------- shape priors

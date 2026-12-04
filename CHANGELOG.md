@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `tails.fit_gev(data, threshold=u, npy=365.25)` fits the point-process
+  likelihood: every value above `u`, with the GEV parameters of the block
+  maximum. It is a third member of the GEV family, so return levels,
+  `ci="delta"`, `"profile"` and `"bootstrap"`, `confint()`, covariates (one
+  row per observation), `fixed_shape`, `method="gmle"`, batches and
+  `decluster` all work. The threshold may be a scalar, one per series or one
+  per observation. On Montréal-Trudeau daily rain (1942–2012, 386 storms
+  above 25 mm), the 100-year day is 91.6 mm (95% profile CI 79.7–115.0).
 - `fit_pot` takes covariates on `scale`, `shape` and `rate` (the exceedance
   probability, logit link), and POT return levels work for non-stationary
   fits with all three interval types. `return_level(..., kind="block")` gives

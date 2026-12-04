@@ -31,7 +31,7 @@ from scipy.stats import chi2, norm
 
 from .._jax import jax, jnp
 from ._engine import Spec, full_nll, objective
-from .distributions import gev_ppf, gpd_ppf
+from .distributions import gev_logcdf, gev_ppf, gpd_ppf
 from .optim import _Settings, _single, minimize
 
 __all__ = [
@@ -290,6 +290,17 @@ def _simulate(fit, n_boot, seed):
                 [jnp.zeros((B, R, n, 1)), jnp.cumsum(jax.random.exponential(jax.random.fold_in(key, 1), (B, R, n, r - 1)), -1)], -1)
             y = np.asarray(gev_ppf(jnp.exp(-gam), loc[..., None], sc[..., None], xi[..., None])).reshape(B * R, n, r)
         return np.where(mask, y, 0.0), mask
+    if lik == "pp":
+        # Largest point in each observation's window: P(max <= x) = F(x)^w, F the block GEV.
+        data = _tile(fit._data, R)
+        thr, w = data[..., 1], data[..., 2]
+        loc, sc, xi = (np.broadcast_to(e, (B, R, n)).reshape(B * R, n) for e in (etas[0], np.exp(etas[1]), etas[2]))
+        t = -np.log(np.asarray(jax.random.uniform(key, (B * R, n), minval=1e-300, maxval=1.0))) / w
+        t_u = -np.asarray(gev_logcdf(thr, loc, sc, xi))
+        hit = mask & (t < t_u)
+        x = np.asarray(gev_ppf(np.exp(-np.where(hit, t, 1.0)), loc, sc, xi))
+        data[..., 0] = np.where(hit, x, np.minimum(thr, data[..., 0]))
+        return data, mask
     if lik == "gpd":
         u = jax.random.uniform(key, (B, R, n), minval=1e-12, maxval=1 - 1e-12)
         y = np.asarray(gpd_ppf(u, np.exp(etas[0]), etas[1])).reshape(B * R, n)
@@ -336,6 +347,8 @@ def _bootstrap_full(fit, n_boot=500, seed=0, chunk=50_000):
         res[sl] = out
     if spec.lik == "pot":
         res[(msim & (ysim > 0)).sum(-1) < 2] = np.nan
+    if spec.lik == "pp":
+        res[(msim & (ysim[..., 0] > ysim[..., 1])).sum(-1) < 2] = np.nan
     A = _tile(back_transform_matrix(fit._designs, B), R)
     return np.einsum("bij,bj->bi", A, res).reshape(B, R, -1)
 

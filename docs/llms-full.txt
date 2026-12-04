@@ -26,16 +26,24 @@ pip install rare-tails
 ## API
 
 Two model families; the rest are options:
-  GEV family: block maxima are the r=1 case of the r-largest likelihood.
+  GEV family: block maxima are the r=1 case of the r-largest likelihood;
+    threshold=u is the point process of all exceedances (same GEV parameters).
   GPD family: fit_gpd fits excesses; fit_pot adds the exceedance rate.
   Covariates on any parameter, fixed_shape, priors and every ci option work
   the same way in both, stationary or not (one engine: tails.core._engine).
 
 tails.fit_gev(data, loc=None, scale=None, shape=None, mask=None, method="mle",
-              fixed_shape=None, r=None)
+              fixed_shape=None, r=None, threshold=None, npy=365.25, decluster=None)
   data: shape (*batch, n). NaN = missing. method: "mle" | "gmle" | "lmom".
   r=k: data is (*batch, n_blocks, r_max), the largest values of each block;
   fits the same GEV with the k largest values per block. Returns GEVFit.
+  threshold=u: data is the raw series (*batch, n) (e.g. daily); every value
+  above u enters the point-process likelihood (Coles 2001 eq. 7.9); npy is
+  observations per block (365.25 daily -> annual maxima). u is a scalar, one
+  per series or one per observation. Covariates: one row per observation.
+  Return levels, every ci option, fixed_shape and gmle work as for block
+  maxima. fit.n_exceed counts exceedances. Same GPD tail as fit_pot:
+  sigma_u = scale + shape * (u - loc).
   fit.params is a dict with natural parameters loc, scale, shape (arrays).
   fit.return_level(periods, ci="profile"|"delta"|"bootstrap", alpha=0.05)
   covariates={"loc": rows, ...} or a DataFrame with the fitted covariate

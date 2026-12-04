@@ -226,7 +226,9 @@ def plot_fit_diagnostics(
 
     A stationary fit draws a 2×2 figure: QQ and PP plots with a simulated
     pointwise 95% envelope, a return-level plot with a CI ribbon, and a
-    histogram plus the fitted density.
+    histogram plus the fitted density. For a point-process fit
+    (``fit_gev(data, threshold=u)``) the QQ, PP and density panels show the
+    excesses over ``u`` against the GPD implied by the fitted GEV.
 
     A non-stationary GEV draws the observations, the fitted return level
     along the covariate, and a confidence ribbon. ``period`` (default 2,
@@ -234,8 +236,9 @@ def plot_fit_diagnostics(
     ``"bootstrap"`` or ``None``.
     """
     plt = require_matplotlib()
+    is_pp = getattr(getattr(fit, "_spec", None), "lik", None) == "pp"
     if not fit.stationary:
-        if fit.family != "gev":
+        if fit.family != "gev" or is_pp:
             raise ValueError(
                 "plot_diagnostics supports stationary models; "
                 "trend diagnostics are implemented for a non-stationary GEV"
@@ -264,7 +267,14 @@ def plot_fit_diagnostics(
     family = fit.family
     is_pot = getattr(fit, "rate", None) is not None and family == "gpd"
     # For a GPD fit of excesses, density/QQ/PP are on the excess scale.
-    ppf, cdf, pdf = _dist_funs(family, params)
+    if is_pp:
+        # Point process: QQ/PP/density on the excesses, whose GPD scale is sigma + xi (u - mu).
+        u = np.asarray(fit.threshold, float)
+        if u.ndim and u.shape != tuple(fit.batch_shape):
+            raise ValueError("plot_diagnostics needs one threshold per series (a time-varying threshold has none)")
+        u_i = float(np.broadcast_to(u, fit.batch_shape).reshape(-1)[index]) if fit.batch_shape else float(u)
+        params = {"scale": params["scale"] + params["shape"] * (u_i - params["loc"]), "shape": params["shape"]}
+    ppf, cdf, pdf = _dist_funs("gpd" if is_pp else family, params)
 
     if fig is None:
         fig, axes = plt.subplots(2, 2, figsize=figsize)
@@ -310,7 +320,7 @@ def plot_fit_diagnostics(
         if lo is not None:
             label = "95% CI" if rl.alpha == 0.05 else f"{100 * (1 - rl.alpha):.0f}% CI"
             ax_rl.fill_between(periods, lo, hi, color=color(0), alpha=0.22, linewidth=0, zorder=2, label=label)
-        if family == "gev":
+        if family == "gev" and not is_pp:
             emp = empirical_return_levels(x, periods)
             ax_rl.scatter(periods, emp, s=22, color="0.15", zorder=4, label="Observed (empirical return period)")
         ax_rl.set_xlabel("Return period (years)")
