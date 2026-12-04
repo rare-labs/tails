@@ -40,7 +40,8 @@ tails.fit_gev(data, loc=None, scale=None, shape=None, mask=None, method="mle",
   threshold=u: data is the raw series (*batch, n) (e.g. daily); every value
   above u enters the point-process likelihood (Coles 2001 eq. 7.9); npy is
   observations per block (365.25 daily -> annual maxima). u is a scalar, one
-  per series or one per observation. Covariates: one row per observation.
+  per series, or one per observation. A vector of length n is a seasonal
+  threshold shared by every series in a batch. Covariates: one row per observation.
   Return levels, every ci option, fixed_shape and gmle work as for block
   maxima. fit.n_exceed counts exceedances. Same GPD tail as fit_pot:
   sigma_u = scale + shape * (u - loc).

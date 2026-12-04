@@ -163,3 +163,136 @@ def test_plot_diagnostics_point_process():
     f = fit_gev(x, threshold=float(np.quantile(x, 0.98)), npy=NPY)
     fig, axes = f.plot_diagnostics(ci="delta")
     assert axes.shape == (2, 2)
+    trend = fit_gev(x, threshold=float(np.quantile(x, 0.98)), npy=NPY, loc=np.arange(x.size, dtype=float))
+    with pytest.raises(ValueError, match="point-process"):
+        trend.plot_diagnostics()
+
+
+def _simulate_point_process(rng, *, mu, sigma, xi, lam, n_years, npy, beta=0.0):
+    """Simulated Poisson exceedances of a known GEV, not a measured record.
+
+    In year ``t`` the location is ``mu + beta * t``. The threshold is the
+    level crossed ``lam`` times per block at ``t = 0``. Counts are Poisson
+    and excesses are generalised Pareto, which is the point-process model.
+    """
+    if abs(xi) < 1e-12:
+        u = mu - sigma * np.log(lam)
+    else:
+        u = mu + sigma / xi * (lam ** (-xi) - 1.0)
+    x = np.empty(n_years * npy)
+    for t in range(n_years):
+        mu_t = mu + beta * t
+        if abs(xi) < 1e-12:
+            lam_t = np.exp(-(u - mu_t) / sigma)
+            su = sigma
+        else:
+            lam_t = (1.0 + xi * (u - mu_t) / sigma) ** (-1.0 / xi)
+            su = sigma + xi * (u - mu_t)
+        n = int(rng.poisson(lam_t))
+        slot = np.full(npy, u - 1.0)
+        if n:
+            k = min(n, npy)
+            w = -np.log1p(-rng.random(n))
+            exc = su * w if abs(xi) < 1e-12 else su * np.expm1(xi * w) / xi
+            if n > npy:
+                exc = np.sort(exc)[-k:]
+            slot[rng.choice(npy, size=k, replace=False)] = u + exc[:k]
+        x[t * npy : (t + 1) * npy] = slot
+    return x, float(u)
+
+
+def _scipy_pp_loglik(mu, sigma, xi, x, u, npy):
+    """Coles (2001) eq. 7.9 through ``scipy.stats.genpareto``.
+
+    The point-process log-likelihood equals ``-m λ + N log λ`` plus the GPD
+    log-density of the excesses, with ``σ_u = σ + ξ (u - μ)`` and ``λ`` the
+    mean number of exceedances per block.
+    """
+    from scipy import stats
+
+    exceed = x > u
+    excess = x[exceed] - u
+    z = xi * (u - mu) / sigma
+    if abs(xi) < 1e-8:
+        lam = np.exp(-(u - mu) / sigma)
+        scale_u = sigma
+    else:
+        lam = np.exp(-np.log1p(z) / xi)
+        scale_u = sigma + xi * (u - mu)
+    m = np.isfinite(x).sum() / npy
+    gpd = stats.genpareto.logpdf(excess, c=xi, scale=scale_u).sum()
+    return -m * lam + excess.size * np.log(lam) + gpd
+
+
+@pytest.mark.parametrize("xi", [0.12, -0.15])
+def test_simulated_point_process_matches_gpd_gev_and_scipy(xi):
+    """PP, the GPD of the same exceedances, and annual maxima of simulated GEV data."""
+    from tails.core.distributions import gev_ppf
+
+    mu, sigma, lam = 20.0, 3.0, 10.0
+    n_years = 60
+    rng = np.random.default_rng(20 if xi > 0 else 21)
+    x, u = _simulate_point_process(rng, mu=mu, sigma=sigma, xi=xi, lam=lam, n_years=n_years, npy=NPY)
+    assert np.all((x.reshape(n_years, NPY) > u).any(axis=1))
+    pp = fit_gev(x, threshold=u, npy=NPY)
+    gpd = tails.fit_gpd(x, threshold=u)
+    pot = fit_pot(x, u, npy=NPY)
+    gev = fit_gev(x.reshape(n_years, NPY).max(axis=1))
+    assert bool(pp.converged) and bool(gev.converged)
+    pmu, psc, pxi = (float(pp.params[k]) for k in ("loc", "scale", "shape"))
+    np.testing.assert_allclose(pxi, float(gpd.params["shape"]), atol=1e-6)
+    np.testing.assert_allclose(psc + pxi * (u - pmu), float(gpd.params["scale"]), rtol=1e-6, atol=1e-6)
+    m = np.isfinite(x).sum() / NPY
+    lam_hat = (1.0 + pxi * (u - pmu) / psc) ** (-1.0 / pxi)
+    np.testing.assert_allclose(lam_hat, int(pp.n_exceed) / m, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(pxi, float(pot.params["shape"]), atol=1e-6)
+    np.testing.assert_allclose(_scipy_pp_loglik(pmu, psc, pxi, x, u, NPY), pp.loglik, rtol=1e-8)
+    # Fitted GEV parameters against the values the series was simulated from.
+    assert abs(pmu - mu) < 5 * pp.se[0]
+    assert abs(np.log(psc) - np.log(sigma)) < 5 * pp.se[1]
+    assert abs(pxi - xi) < 5 * pp.se[2]
+    rl_pp = pp.return_level([100], ci="delta")
+    rl_gev = gev.return_level([100], ci="delta")
+    rl_pot = pot.return_level([100], kind="block")
+    np.testing.assert_allclose(rl_pp.estimate, rl_pot.estimate, rtol=1e-5, atol=1e-5)
+    z = 1.959963984540054
+    se_gev = float((rl_gev.upper[0] - rl_gev.lower[0]) / (2 * z))
+    assert abs(float(rl_pp.estimate[0] - rl_gev.estimate[0])) < 4 * se_gev
+    true = float(gev_ppf(1.0 - 0.01, mu, sigma, xi))
+    se_pp = float((rl_pp.upper[0] - rl_pp.lower[0]) / (2 * z))
+    assert abs(float(rl_pp.estimate[0]) - true) < 5 * se_pp
+    assert float(rl_pp.lower[0]) < true < float(rl_pp.upper[0])
+
+
+def test_simulated_location_trend_recovers_the_slope():
+    rng = np.random.default_rng(22)
+    mu, sigma, xi, beta = 15.0, 2.5, 0.08, 0.05
+    n_years = 40
+    x, u = _simulate_point_process(
+        rng, mu=mu, sigma=sigma, xi=xi, lam=8.0, n_years=n_years, npy=NPY, beta=beta
+    )
+    year = np.repeat(np.arange(n_years, dtype=float), NPY)
+    pp = fit_gev(x, threshold=u, npy=NPY, loc=year)
+    assert bool(pp.converged)
+    assert abs(float(pp.coef[0]) - mu) < 5 * pp.se[0]
+    assert abs(float(pp.coef[1]) - beta) < 5 * pp.se[1]
+    assert abs(float(pp.coef[2]) - np.log(sigma)) < 5 * pp.se[2]
+    assert abs(float(pp.coef[3]) - xi) < 5 * pp.se[3]
+    rl = pp.return_level([50], covariates={"loc": [0.0, float(n_years - 1)]}, ci="delta")
+    assert rl.estimate.shape == (2, 1)
+    assert float(rl.estimate[1, 0]) > float(rl.estimate[0, 0])
+    assert np.all(rl.lower < rl.estimate) and np.all(rl.estimate < rl.upper)
+
+
+def test_shared_seasonal_threshold_matches_each_series():
+    X = _daily(23, n_years=8, batch=(2,))
+    u = np.quantile(X, 0.97) * (1.0 + 0.15 * np.sin(2 * np.pi * np.arange(X.shape[-1]) / NPY))
+    batch = fit_gev(X, threshold=u, npy=NPY)
+    explicit = fit_gev(X, threshold=np.broadcast_to(u, X.shape), npy=NPY)
+    np.testing.assert_allclose(batch.coef, explicit.coef, rtol=1e-6, atol=1e-8)
+    for i in range(2):
+        one = fit_gev(X[i], threshold=u, npy=NPY)
+        np.testing.assert_allclose(batch.coef[i], one.coef, rtol=1e-6, atol=1e-8)
+        np.testing.assert_allclose(-_nll(np.asarray(one.coef), X[i], u, 1 / NPY), one.loglik, rtol=1e-9)
+    with pytest.raises(ValueError, match="threshold"):
+        fit_gev(X, threshold=np.zeros((3, 7)), npy=NPY)

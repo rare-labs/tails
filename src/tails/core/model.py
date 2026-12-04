@@ -1,7 +1,8 @@
 """Generic maximum-likelihood fitting and the fit object every model returns.
 
-``fit_gev`` (block maxima or r-largest), ``fit_gpd`` and ``fit_pot`` are thin
-front ends for :func:`fit_model`. It takes prepared data, covariates for any parameter,
+``fit_gev`` (block maxima, r-largest, or the point process of exceedances),
+``fit_gpd`` and ``fit_pot`` are thin front ends for :func:`fit_model`. It takes
+prepared data, covariates for any parameter,
 optional fixed parameters and a prior, and returns the fields of a
 :class:`ModelFit`. Return levels, delta / profile / bootstrap intervals,
 coefficient intervals and plots are methods of that one class, so they work

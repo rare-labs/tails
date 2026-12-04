@@ -2,7 +2,7 @@
 
 There is one profile-likelihood routine for return levels and one for
 coefficients, and one bootstrap. Each works with any registered likelihood
-(GEV / r-largest, GPD / POT), with covariates, fixed parameters and priors,
+(GEV / r-largest / point process, GPD / POT), with covariates, fixed parameters and priors,
 because each only talks to the engine (:mod:`tails.core._engine`):
 
 * **Return levels.** At each covariate row the return level replaces the

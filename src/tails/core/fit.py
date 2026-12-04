@@ -77,6 +77,28 @@ def _gev(data, r, covs, mask, method, prior, max_iter, fixed_shape):
     return dict(out, _y=y2, _mask=m2, r=rr)
 
 
+def _as_threshold(threshold, shape, batch_shape):
+    """Broadcast ``threshold`` to ``shape``.
+
+    A scalar, one value per series (the batch shape), or one value per
+    observation all work. A vector of length ``n`` is a threshold shared by
+    every series (a seasonal threshold). When that length equals the batch
+    size, the batch shape wins: pass shape ``(1, n)`` for a shared threshold.
+    """
+    u = np.asarray(threshold, dtype=np.float64)
+    if u.shape == batch_shape and u.shape != shape:
+        u = u.reshape(u.shape + (1,))
+    try:
+        u = np.broadcast_to(u, shape)
+    except ValueError:
+        raise ValueError(
+            "threshold must be a scalar, one value per series, or one value per observation"
+        ) from None
+    if not np.all(np.isfinite(u)):
+        raise ValueError("threshold must be finite")
+    return np.array(u, dtype=np.float64, copy=True)
+
+
 def _pp(data, threshold, npy, decluster, covs, mask, method, prior, max_iter, fixed_shape):
     """Point process of exceedances: ``(B, n, 3)`` rows of (value, threshold, 1 / npy)."""
     if method == "lmom":
@@ -87,14 +109,7 @@ def _pp(data, threshold, npy, decluster, covs, mask, method, prior, max_iter, fi
     if x.ndim == 0:
         raise ValueError("data must have at least one dimension")
     batch_shape, n = x.shape[:-1], x.shape[-1]
-    u = np.asarray(threshold, dtype=np.float64)
-    if u.ndim and u.shape != x.shape:
-        if u.shape != batch_shape:
-            raise ValueError("threshold must be a scalar, one value per series or one value per observation")
-        u = u[..., None]
-    u = np.broadcast_to(u, x.shape)
-    if not np.all(np.isfinite(u)):
-        raise ValueError("threshold must be finite")
+    u = _as_threshold(threshold, x.shape, batch_shape)
     valid = np.isfinite(x)
     if mask is not None:
         valid &= np.broadcast_to(np.asarray(mask, bool), x.shape)
@@ -164,10 +179,11 @@ def fit_gev(
         the point-process likelihood (Coles 2001 §7.5–7.9). ``data`` is then
         the raw series ``(*batch, n)`` (e.g. daily values) and covariates
         have one row per observation. The threshold is a scalar, one value
-        per series or one per observation (a seasonal threshold is fine:
-        return levels do not depend on it). The parameters are still those
-        of the GEV of the block maximum, so ``return_level`` and every
-        ``ci`` option work as for block maxima.
+        per series, or one per observation. A vector of length ``n`` is a
+        seasonal threshold shared by every series (return levels do not
+        depend on it). The parameters are still those of the GEV of the
+        block maximum, so ``return_level`` and every ``ci`` option work as
+        for block maxima.
     npy
         Observations per block for ``threshold`` fits (365.25 for daily
         values and annual maxima; 92 for a June–August season).

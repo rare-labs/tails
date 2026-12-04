@@ -233,12 +233,18 @@ def plot_fit_diagnostics(
     A non-stationary GEV draws the observations, the fitted return level
     along the covariate, and a confidence ribbon. ``period`` (default 2,
     the median) selects that level. ``ci`` is ``"delta"``, ``"profile"``,
-    ``"bootstrap"`` or ``None``.
+    ``"bootstrap"`` or ``None``. A point-process fit with covariates has
+    no trend panel; its return levels come from ``return_level``.
     """
     plt = require_matplotlib()
     is_pp = getattr(getattr(fit, "_spec", None), "lik", None) == "pp"
     if not fit.stationary:
-        if fit.family != "gev" or is_pp:
+        if is_pp:
+            raise ValueError(
+                "plot_diagnostics for a point-process fit draws the stationary excess plots; "
+                "with covariates, use return_level for the trend"
+            )
+        if fit.family != "gev":
             raise ValueError(
                 "plot_diagnostics supports stationary models; "
                 "trend diagnostics are implemented for a non-stationary GEV"
